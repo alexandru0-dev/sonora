@@ -1354,7 +1354,14 @@ impl Devices {
             }
             _ => false,
         };
-        if taken {
+        let gone = self.connecting.as_ref().is_some_and(|connecting| {
+            !self
+                .roster
+                .devices
+                .iter()
+                .any(|device| device.id == connecting.device)
+        });
+        if taken || gone {
             self.connecting = None;
         }
         if let Some((device, level)) = reported_volume {
