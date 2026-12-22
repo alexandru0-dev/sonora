@@ -264,6 +264,7 @@ impl Worker {
                 track,
                 forward,
             } => self.jump(&device, &track, forward).await,
+            Input::Certificate(_) => {}
         }
     }
 

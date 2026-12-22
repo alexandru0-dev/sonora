@@ -155,6 +155,7 @@ enum Slot {
     SpotifyConnect,
     SpotifyConnectName,
     SpotifyConnectCustom,
+    TidalConnectCertificate,
     SessionsButton,
     SessionsOfficial,
     SessionsServer,
@@ -370,6 +371,7 @@ pub struct SettingsView {
     font_task: Option<Task<()>>,
     /// The file dialog a background image is being picked in.
     background_task: Option<Task<()>>,
+    tidal_cert_task: Option<Task<()>>,
     /// What the pages' previews keep between frames.
     previews: preview::Previews,
     /// Each page's groups as a view of its own, made the first time the page shows, so a preview
@@ -590,6 +592,7 @@ impl SettingsView {
             loading_fonts: false,
             font_task: None,
             background_task: None,
+            tidal_cert_task: None,
             previews,
             parts: Vec::new(),
             recording: None,
@@ -1303,6 +1306,10 @@ impl SettingsView {
                     t!("settings-youtube-cast"),
                     t!("settings-youtube-cast-detail"),
                 ),
+                () if connect::tidal(cx) => (
+                    t!("settings-tidal-connect"),
+                    t!("settings-tidal-connect-detail"),
+                ),
                 () => (
                     t!("settings-spotify-connect"),
                     t!("settings-spotify-connect-detail"),
@@ -1315,6 +1322,10 @@ impl SettingsView {
             Slot::SpotifyConnectCustom => (
                 t!("settings-spotify-connect-custom"),
                 t!("settings-spotify-connect-custom-detail"),
+            ),
+            Slot::TidalConnectCertificate => (
+                t!("settings-tidal-connect-certificate"),
+                t!("settings-tidal-connect-certificate-detail"),
             ),
             Slot::SessionsButton => (t!("settings-sessions-button"), SharedString::default()),
             Slot::SessionsOfficial => (t!("settings-sessions-official"), SharedString::default()),
@@ -1468,6 +1479,7 @@ impl SettingsView {
             Slot::SpotifyConnect => self.spotify_connect_row(cx),
             Slot::SpotifyConnectName => self.spotify_connect_name_row(cx),
             Slot::SpotifyConnectCustom => self.spotify_connect_custom_row(cx),
+            Slot::TidalConnectCertificate => self.tidal_connect_certificate_row(cx),
             Slot::SessionsButton => self.sessions_button_row(cx),
             Slot::SessionsOfficial => self.sessions_official_row(cx),
             Slot::SessionsServer => self.sessions_server_row(cx),

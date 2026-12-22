@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -186,6 +187,8 @@ pub struct Devices {
     mode: Mode,
     /// The name last handed to the link.
     named: Option<Naming>,
+    /// The certificate path last handed to the link (for receivers that require one).
+    certificate: Option<Option<PathBuf>>,
     roster: Roster,
     /// The group session the listener joined, if any.
     jam: Option<Jam>,
@@ -282,6 +285,7 @@ impl Devices {
             link: None,
             mode: Mode::Off,
             named: None,
+            certificate: None,
             roster: Roster::default(),
             jam: None,
             invite: None,
@@ -1083,6 +1087,7 @@ impl Devices {
         self.link = link;
         self.mode = Mode::Off;
         self.named = None;
+        self.certificate = None;
         self.roster = Roster::default();
         self.jam = None;
         self.invite = None;
@@ -1140,14 +1145,23 @@ impl Devices {
             link.send(Request::Rename(naming.clone()));
             self.named = Some(naming);
         }
+        if link.needs_certificate() {
+            let cert = settings.tidal_connect_certificate().map(Path::to_path_buf);
+            if self.certificate.as_ref() != Some(&cert) {
+                link.send(Request::Certificate(cert.clone()));
+                self.certificate = Some(cert);
+            }
+        }
         if wanted == self.mode {
             return;
         }
         if wanted == Mode::Off {
             let named = self.named.take();
+            let certificate = self.certificate.take();
             let events = self.events.take();
             self.reset(Some(link.clone()));
             self.named = named;
+            self.certificate = certificate;
             self.events = events;
         }
         if wanted == Mode::Observe {

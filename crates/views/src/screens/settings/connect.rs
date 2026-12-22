@@ -1,8 +1,8 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context};
+use gpui::{AnyElement, App, Context, PathPromptOptions, SharedString, div};
 use i18n::t;
-use state::{ConnectName, Sonora};
-use ui::{Field, Form, MenuItem, Picker, Switch};
+use state::{ConnectName, Outcome, Sonora, Toasts};
+use ui::{ActiveTheme as _, Button, Field, Form, Label, MenuItem, Picker, Switch};
 
 use super::Row;
 use super::{Group, SettingsView, Slot};
@@ -23,6 +23,18 @@ impl SettingsView {
         }
         if youtube(cx) {
             return vec![Group::new("settings-group-youtube-cast").rows([Slot::SpotifyConnect])];
+        }
+        if tidal(cx) {
+            let settings = self.settings.read(cx);
+            let mut slots = vec![Slot::SpotifyConnect];
+            if settings.spotify_connect() {
+                slots.push(Slot::SpotifyConnectName);
+                if settings.spotify_connect_name() == ConnectName::Custom {
+                    slots.push(Slot::SpotifyConnectCustom);
+                }
+                slots.push(Slot::TidalConnectCertificate);
+            }
+            return vec![Group::new("settings-group-tidal-connect").rows(slots)];
         }
 
         let settings = self.settings.read(cx);
@@ -45,6 +57,7 @@ impl SettingsView {
         let label = match () {
             () if jellyfin(cx) => t!("settings-jellyfin-remote"),
             () if youtube(cx) => t!("settings-youtube-cast"),
+            () if tidal(cx) => t!("settings-tidal-connect"),
             () => t!("settings-spotify-connect"),
         };
         Row::switch(
@@ -92,6 +105,97 @@ impl SettingsView {
         )
         .into_any_element()
     }
+
+    /// The TIDAL Connect device certificate PEM file picker row.
+    pub(super) fn tidal_connect_certificate_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let name = self
+            .settings
+            .read(cx)
+            .tidal_connect_certificate()
+            .map(|path| match path.file_name() {
+                Some(name) => SharedString::from(name.to_string_lossy().into_owned()),
+                None => SharedString::from(path.to_string_lossy().into_owned()),
+            });
+        let label = match name {
+            Some(_) => t!("settings-tidal-connect-certificate-change"),
+            None => t!("settings-tidal-connect-certificate-choose"),
+        };
+        let choose = Button::new("tidal-connect-certificate-choose")
+            .label(label)
+            .small()
+            .outline()
+            .on_click(cx.listener(|this, _, _, cx| this.choose_tidal_certificate(cx)));
+
+        let control = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .when_some(name, |this, name| {
+                this.child(
+                    Label::new(name)
+                        .spoken("settings-tidal-connect-certificate-name")
+                        .min_w_0()
+                        .max_w(theme.metrics.cover)
+                        .truncate()
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    Button::new("tidal-connect-certificate-remove")
+                        .ghost()
+                        .small()
+                        .icon("icons/x.svg")
+                        .tint(theme.muted_foreground)
+                        .tooltip("settings-tidal-connect-certificate-remove")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tidal_cert_task = None;
+                            this.settings.update(cx, |settings, cx| {
+                                settings.set_tidal_connect_certificate(None, cx);
+                            });
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(choose);
+
+        Row::new(t!("settings-tidal-connect-certificate"), control).into_any_element()
+    }
+
+    fn choose_tidal_certificate(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        self.tidal_cert_task = Some(cx.spawn(async move |this, cx| {
+            let path = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    log::warn!("settings: cannot open the file dialog: {error:#}");
+                    cx.update(|cx| Toasts::show(Outcome::Failed, "toast-file-dialog-failed", cx));
+                    None
+                }
+                _ => None,
+            };
+            let Some(path) = path else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.settings.update(cx, |settings, cx| {
+                    settings.set_tidal_connect_certificate(Some(path), cx);
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+}
+
+/// Whether the signed-in provider is Tidal, whose Connect receiver advertises Sonora over mDNS.
+pub(super) fn tidal(cx: &App) -> bool {
+    Sonora::global(cx).session.read(cx).provider_slug() == Some("tidal")
 }
 
 /// Whether the signed-in provider is Jellyfin, whose device list is its remote control and

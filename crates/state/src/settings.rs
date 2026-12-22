@@ -469,6 +469,7 @@ struct Values {
     subsonic: Subsonic,
     lyrics: Lyrics,
     spotify: Spotify,
+    tidal: Tidal,
     sessions: Sessions,
     discord: Discord,
     scrobbling: Scrobbling,
@@ -742,6 +743,14 @@ struct Spotify {
     connect: bool,
     connect_name: ConnectName,
     connect_custom_name: String,
+}
+
+/// The `[tidal]` table: TIDAL Connect receiver settings.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Tidal {
+    /// Path to the user-supplied TIDAL Connect device certificate PEM.
+    connect_certificate: Option<PathBuf>,
 }
 
 /// The `[sessions]` table: sonora Sessions.
@@ -1640,6 +1649,11 @@ impl AppSettings {
         &self.values.spotify.connect_custom_name
     }
 
+    /// Path to the PEM certificate and private key presented by the TIDAL Connect receiver.
+    pub fn tidal_connect_certificate(&self) -> Option<&Path> {
+        self.values.tidal.connect_certificate.as_deref()
+    }
+
     /// Whether the player bar holds the Sessions button.
     pub fn sessions_button(&self) -> bool {
         self.panels().holds(Item::Sessions)
@@ -2426,6 +2440,15 @@ impl AppSettings {
             return;
         }
         self.values.spotify.connect_custom_name = name;
+        self.schedule_save(cx);
+    }
+
+    /// Stores the PEM certificate path used by the TIDAL Connect receiver.
+    pub fn set_tidal_connect_certificate(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.values.tidal.connect_certificate == path {
+            return;
+        }
+        self.values.tidal.connect_certificate = path;
         self.schedule_save(cx);
     }
 

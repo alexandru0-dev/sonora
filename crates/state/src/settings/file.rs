@@ -97,6 +97,11 @@ const SECTIONS: &[Section] = &[
         open: false,
     },
     Section {
+        table: "tidal",
+        comment: "TIDAL Connect",
+        open: false,
+    },
+    Section {
         table: "sessions",
         comment: "Sonora Sessions",
         open: false,
