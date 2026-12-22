@@ -68,7 +68,7 @@ impl Found {
 #[derive(Deserialize)]
 struct LyricsFile {
     #[serde(default)]
-    lines: Vec<FileLine>,
+    lines: Option<Vec<FileLine>>,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +77,7 @@ struct FileLine {
     start_ms: u64,
     end_ms: Option<u64>,
     #[serde(default)]
-    words: Vec<FileWord>,
+    words: Option<Vec<FileWord>>,
 }
 
 #[derive(Deserialize)]
@@ -175,11 +175,12 @@ fn filed(text: &str) -> Option<Vec<LyricsLine>> {
         .ok()?;
     let mut lines: Vec<LyricsLine> = file
         .lines
+        .unwrap_or_default()
         .into_iter()
         .map(|line| LyricsLine {
             start: Duration::from_millis(line.start_ms),
             end: line.end_ms.map(Duration::from_millis),
-            words: worded(line.words),
+            words: line.words.and_then(worded),
             text: line.text,
             romanized: None,
             secondary: Vec::new(),
@@ -312,6 +313,18 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].end, Some(Duration::from_millis(11_970)));
         assert_eq!(lines[1].start, Duration::from_millis(24_160));
+    }
+
+    #[test]
+    fn a_lyricsfile_line_with_null_words_still_parses() {
+        let lines = filed(
+            "lines:\n- text: 'Birds flying high'\n  start_ms: 5590\n  end_ms: 13350\n  words: null\n- text: 'Sun in the sky'\n  start_ms: 13350\n  end_ms: 18000\n",
+        )
+        .expect("a line with words: null is valid");
+
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].words.is_none());
+        assert_eq!(lines[0].text, "Birds flying high");
     }
 
     #[test]
