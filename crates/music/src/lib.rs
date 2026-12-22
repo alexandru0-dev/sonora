@@ -1160,29 +1160,46 @@ pub struct ProviderSession {
     pub features: Features,
 }
 
+/// How a sign-in to a self-hosted server authenticates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerAuth {
+    /// Username and password. An empty password on an account that is already stored keeps the
+    /// stored one, so an edit can change the address or the name alone.
+    Password { username: String, password: String },
+    /// OpenSubsonic API key (`apiKey` alone, with no username). An empty key on an account that
+    /// is already stored keeps the stored one.
+    ApiKey(String),
+}
+
+/// How a stored sign-in to a self-hosted server authenticates, without its secret, for the form
+/// that edits it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionAuth {
+    Password { username: String },
+    ApiKey,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignIn {
     Default,
     Anonymous,
     Secret,
     Path(Vec<PathBuf>),
-    /// A server of the user's own. An empty password on an account that is already stored keeps
-    /// the stored one, so an edit can change the address or the name alone. `name` is what the
-    /// user calls the connection, `None` to go by the username.
+    /// A server of the user's own. `name` is what the user calls the connection, `None` to go by
+    /// the username or host.
     Credentials {
         server: String,
-        username: String,
-        password: String,
+        auth: ServerAuth,
         name: Option<String>,
     },
 }
 
 /// What a stored sign-in to a server of the user's own was made with, for the form that edits
-/// it. The password stays out, so the form leaves it empty to keep the stored one.
+/// it. The password or API key stays out, so the form leaves it empty to keep the stored one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
     pub server: String,
-    pub username: String,
+    pub auth: ConnectionAuth,
     pub name: Option<String>,
 }
 

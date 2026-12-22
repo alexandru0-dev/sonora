@@ -1,38 +1,53 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Entity, Focusable as _, IntoElement, RenderOnce, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, RenderOnce, Window, div,
+    prelude::*,
 };
 use i18n::t;
-use music::SignIn;
-use ui::{Button, Field, Form, Input, Modal};
+use music::{ConnectionAuth, ServerAuth, SignIn};
+use ui::{Button, Field, Form, Input, Modal, TabBar};
 
 type Action = Rc<dyn Fn(&(), &mut Window, &mut App)>;
 
-/// The fields of a sign-in to a server of the user's own: its address, the username, the
-/// password and the name the user gives the connection. The screen that offers the sign-in
-/// keeps them, so what is typed survives a redraw.
+/// Which authentication method the Subsonic sign-in form is currently showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AuthMode {
+    #[default]
+    Password,
+    ApiKey,
+}
+
+/// The fields of a sign-in to a server of the user's own: its address, the account credentials
+/// (username and password, or an OpenSubsonic API key) and the name the user gives the
+/// connection. The screen that offers the sign-in keeps them, so what is typed survives a redraw.
 #[derive(Clone)]
 pub(crate) struct Credentials {
     server: Entity<Input>,
     username: Entity<Input>,
     password: Entity<Input>,
+    api_key: Entity<Input>,
     name: Entity<Input>,
+    auth_mode: Entity<AuthMode>,
 }
 
 impl Credentials {
-    pub(crate) fn new(cx: &mut App) -> Self {
+    pub(crate) fn new<V: 'static>(cx: &mut Context<V>) -> Self {
+        let auth_mode = cx.new(|_| AuthMode::Password);
+        cx.observe(&auth_mode, |_, _, cx| cx.notify()).detach();
         let fields = Self {
             server: cx.new(|cx| Input::new("login-server-hint", cx).name("common-server-address")),
             username: cx.new(|cx| Input::new("", cx).name("login-username-hint")),
             password: cx.new(|cx| Input::new("", cx).name("login-password-hint").masked()),
+            api_key: cx.new(|cx| Input::new("", cx).name("common-api-key").masked()),
             name: cx.new(|cx| {
                 Input::new("login-connection-name-hint", cx).name("login-connection-name")
             }),
+            auth_mode,
         };
         // a field marked as missing loses the mark as soon as something is typed into it
         for field in fields.all() {
-            cx.observe(field, |field, cx| {
+            cx.observe(field, |_, field, cx| {
                 if !field.read(cx).text().trim().is_empty() {
                     field.update(cx, |input, cx| input.set_invalid(false, cx));
                 }
@@ -42,22 +57,36 @@ impl Credentials {
         fields
     }
 
-    fn all(&self) -> [&Entity<Input>; 4] {
-        [&self.server, &self.username, &self.password, &self.name]
+    fn all(&self) -> [&Entity<Input>; 5] {
+        [
+            &self.server,
+            &self.username,
+            &self.password,
+            &self.api_key,
+            &self.name,
+        ]
     }
 
-    /// Fills the fields from a stored sign-in for editing it, leaving the password empty so
-    /// the stored one stays unless the user types another.
+    /// Fills the fields from a stored sign-in for editing it, leaving the password or API key
+    /// empty so the stored one stays unless the user types another.
     pub(crate) fn fill(&self, connection: &music::Connection, cx: &mut App) {
         self.clear(cx);
         let name = connection.name.clone().unwrap_or_default();
-        for (field, text) in [
-            (&self.server, connection.server.as_str()),
-            (&self.username, connection.username.as_str()),
-            (&self.name, name.as_str()),
-        ] {
-            field.update(cx, |input, cx| input.set_text(text, cx));
-        }
+        self.server
+            .update(cx, |input, cx| input.set_text(&connection.server, cx));
+        self.name.update(cx, |input, cx| input.set_text(&name, cx));
+        let mode = match &connection.auth {
+            ConnectionAuth::Password { username } => {
+                self.username
+                    .update(cx, |input, cx| input.set_text(username, cx));
+                AuthMode::Password
+            }
+            ConnectionAuth::ApiKey => AuthMode::ApiKey,
+        };
+        self.auth_mode.update(cx, |current, cx| {
+            *current = mode;
+            cx.notify();
+        });
     }
 
     /// Empties every field and clears the missing marks.
@@ -68,29 +97,51 @@ impl Credentials {
                 input.set_invalid(false, cx);
             });
         }
+        self.auth_mode.update(cx, |current, cx| {
+            *current = AuthMode::Password;
+            cx.notify();
+        });
     }
 
     /// The sign-in typed for the account `slug`, or `None` while a field it needs is missing.
     /// A Jellyfin account may have no password, and leaving out both the username and the
-    /// password of a new Jellyfin sign-in asks for Quick Connect. An edit of a stored sign-in
-    /// (`editing`) may leave the password empty to keep the stored one.
+    /// password of a new Jellyfin sign-in asks for Quick Connect. A Subsonic account may sign in
+    /// with an OpenSubsonic API key instead of a username and password. An edit of a stored
+    /// sign-in (`editing`) may leave the password or API key empty to keep the stored one.
     pub(crate) fn filled(&self, slug: &str, editing: bool, cx: &App) -> Option<SignIn> {
         let server = self.server.read(cx).text().to_string();
-        let username = self.username.read(cx).text().to_string();
-        let password = self.password.read(cx).text().to_string();
         let name = self.name.read(cx).text().trim().to_string();
+        let name = (!name.is_empty()).then_some(name);
         let jellyfin = music::credentials::kind(slug) == "jellyfin";
-        let quick_connect =
-            jellyfin && !editing && username.trim().is_empty() && password.is_empty();
-        let missing = server.trim().is_empty()
-            || (username.trim().is_empty() && !quick_connect)
-            || (password.is_empty() && !jellyfin && !editing);
-        (!missing).then(|| SignIn::Credentials {
-            server,
-            username,
-            password,
-            name: (!name.is_empty()).then_some(name),
-        })
+        let mode = match jellyfin {
+            true => AuthMode::Password,
+            false => *self.auth_mode.read(cx),
+        };
+        match mode {
+            AuthMode::ApiKey => {
+                let api_key = self.api_key.read(cx).text().to_string();
+                let missing = server.trim().is_empty() || (api_key.trim().is_empty() && !editing);
+                (!missing).then(|| SignIn::Credentials {
+                    server,
+                    auth: ServerAuth::ApiKey(api_key),
+                    name,
+                })
+            }
+            AuthMode::Password => {
+                let username = self.username.read(cx).text().to_string();
+                let password = self.password.read(cx).text().to_string();
+                let quick_connect =
+                    jellyfin && !editing && username.trim().is_empty() && password.is_empty();
+                let missing = server.trim().is_empty()
+                    || (username.trim().is_empty() && !quick_connect)
+                    || (password.is_empty() && !jellyfin && !editing);
+                (!missing).then(|| SignIn::Credentials {
+                    server,
+                    auth: ServerAuth::Password { username, password },
+                    name,
+                })
+            }
+        }
     }
 
     /// Marks every field in `needed` that is still empty and moves the focus to the first of
@@ -176,6 +227,10 @@ impl RenderOnce for CredentialsPrompt {
             cancel,
         } = self;
         let jellyfin = music::credentials::kind(provider) == "jellyfin";
+        let mode = match jellyfin {
+            true => AuthMode::Password,
+            false => *fields.auth_mode.read(cx),
+        };
         let (title, detail) = match (editing, jellyfin) {
             (true, _) => (t!("login-server-edit-title"), None),
             (false, true) => (
@@ -188,20 +243,30 @@ impl RenderOnce for CredentialsPrompt {
             true => t!("common-save"),
             false => t!("login-server-submit"),
         };
-        // the sign-in itself, which needs the password everywhere but on Jellyfin. On a new
-        // Jellyfin sign-in empty account fields ask for Quick Connect, which keeps it in reach of
-        // Enter.
+        // the sign-in itself, which needs the password everywhere but on Jellyfin or when
+        // authenticating a Subsonic server with an API key. On a new Jellyfin sign-in empty
+        // account fields ask for Quick Connect, which keeps it in reach of Enter.
         let sign_in: Action = {
             let fields = fields.clone();
             let submit = submit.clone();
             Rc::new(move |_, window, cx| {
                 let blank = |field: &Entity<Input>| field.read(cx).text().is_empty();
+                let mode = match jellyfin {
+                    true => AuthMode::Password,
+                    false => *fields.auth_mode.read(cx),
+                };
                 let quick =
                     jellyfin && !editing && blank(&fields.username) && blank(&fields.password);
-                let needed = match (jellyfin, quick, editing) {
-                    (true, true, _) => vec![&fields.server],
-                    (true, false, _) | (false, _, true) => vec![&fields.server, &fields.username],
-                    (false, _, false) => vec![&fields.server, &fields.username, &fields.password],
+                let needed = match (mode, jellyfin, quick, editing) {
+                    (AuthMode::ApiKey, _, _, true) => vec![&fields.server],
+                    (AuthMode::ApiKey, _, _, false) => vec![&fields.server, &fields.api_key],
+                    (AuthMode::Password, true, true, _) => vec![&fields.server],
+                    (AuthMode::Password, true, false, _) | (AuthMode::Password, false, _, true) => {
+                        vec![&fields.server, &fields.username]
+                    }
+                    (AuthMode::Password, false, _, false) => {
+                        vec![&fields.server, &fields.username, &fields.password]
+                    }
                 };
                 if !fields.check(&needed, window, cx) {
                     return;
@@ -237,16 +302,57 @@ impl RenderOnce for CredentialsPrompt {
         };
         let (submitted, clicked) = (sign_in.clone(), sign_in);
 
-        Modal::new("server-prompt", title)
-            .when_some(detail, |modal, detail| modal.detail(detail))
-            .close_button()
-            .child(
-                Form::new("server-form")
-                    .field(
-                        Field::new(&fields.server, cx)
-                            .label(t!("common-server-address"))
-                            .required(true),
-                    )
+        let auth_tabs = (!jellyfin).then(|| {
+            let tab = |id: &'static str, label: gpui::SharedString, choice: AuthMode| {
+                let fields = fields.clone();
+                Button::new(id)
+                    .small()
+                    .ghost()
+                    .flex_1()
+                    .label(label)
+                    .selected(mode == choice)
+                    .on_click(move |_, _, cx| {
+                        fields.auth_mode.update(cx, |current, cx| {
+                            if *current != choice {
+                                *current = choice;
+                                cx.notify();
+                            }
+                        });
+                        for field in [&fields.username, &fields.password, &fields.api_key] {
+                            field.update(cx, |input, cx| input.set_invalid(false, cx));
+                        }
+                    })
+            };
+            TabBar::new("server-auth-method")
+                .name(t!("login-auth-method"))
+                .w_full()
+                .items([
+                    tab(
+                        "server-auth-password",
+                        t!("login-auth-password"),
+                        AuthMode::Password,
+                    ),
+                    tab(
+                        "server-auth-api-key",
+                        t!("common-api-key"),
+                        AuthMode::ApiKey,
+                    ),
+                ])
+        });
+        let form = Form::new("server-form")
+            .field(
+                Field::new(&fields.server, cx)
+                    .label(t!("common-server-address"))
+                    .required(true),
+            )
+            .map(|form| match mode {
+                AuthMode::ApiKey => form.field(
+                    Field::new(&fields.api_key, cx)
+                        .label(t!("common-api-key"))
+                        .required(!editing)
+                        .when(editing, |field| field.note(t!("login-api-key-keep"))),
+                ),
+                AuthMode::Password => form
                     .field(
                         Field::new(&fields.username, cx)
                             .label(t!("login-username-hint"))
@@ -257,11 +363,17 @@ impl RenderOnce for CredentialsPrompt {
                             .label(t!("login-password-hint"))
                             .required(!jellyfin && !editing)
                             .when(editing, |field| field.note(t!("login-password-keep"))),
-                    )
-                    .field(Field::new(&fields.name, cx).label(t!("login-connection-name")))
-                    .on_submit(move |_, window, cx| submitted(&(), window, cx))
-                    .on_dismiss(dismiss.clone()),
-            )
+                    ),
+            })
+            .field(Field::new(&fields.name, cx).label(t!("login-connection-name")))
+            .on_submit(move |_, window, cx| submitted(&(), window, cx))
+            .on_dismiss(dismiss.clone());
+
+        Modal::new("server-prompt", title)
+            .when_some(detail, |modal, detail| modal.detail(detail))
+            .close_button()
+            .when_some(auth_tabs, |modal, tabs| modal.child(tabs))
+            .child(form)
             .child(
                 div()
                     .flex()
